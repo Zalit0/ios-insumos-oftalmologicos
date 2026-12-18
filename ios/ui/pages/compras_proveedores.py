@@ -134,6 +134,96 @@ class _DialogoEditarPago(QDialog):
         self.accept()
 
 
+class _DialogoEditarCompra(QDialog):
+    """Corrige una factura de proveedor ya cargada (proveedor, número,
+    fecha, monto, tasa de IVA e IVA) -- pensado para arreglar un monto mal
+    tipeado por el separador decimal, o cualquier otro dato, sin tener que
+    eliminarla y volver a cargarla."""
+
+    def __init__(self, conexion: sqlite3.Connection, compra: sqlite3.Row, parent=None) -> None:
+        super().__init__(parent)
+        self.conexion = conexion
+        self.compra_id = compra["id"]
+        self.setWindowTitle("Editar factura de proveedor")
+
+        formulario = QFormLayout(self)
+        self.campo_proveedor = QComboBox()
+        for proveedor in datos_proveedores.listar_proveedores(conexion):
+            self.campo_proveedor.addItem(proveedor["nombre"], proveedor["id"])
+        self.campo_proveedor.setCurrentIndex(
+            self.campo_proveedor.findData(compra["proveedor_id"])
+        )
+        formulario.addRow("Proveedor", self.campo_proveedor)
+
+        self.campo_numero = QLineEdit(compra["numero_factura"])
+        formulario.addRow("Nº factura", self.campo_numero)
+
+        self.campo_fecha = QDateEdit(QDate.fromString(compra["fecha"], "yyyy-MM-dd"))
+        self.campo_fecha.setCalendarPopup(True)
+        formulario.addRow("Fecha", self.campo_fecha)
+
+        self.campo_monto = CampoDecimal()
+        self.campo_monto.setRange(0, 99_999_999)
+        self.campo_monto.setDecimals(2)
+        self.campo_monto.setValue(float(compra["monto"]))
+        self.campo_monto.valueChanged.connect(self._recalcular_iva)
+        formulario.addRow("Monto (con IVA)", self.campo_monto)
+
+        self.campo_tasa_iva = QComboBox()
+        for etiqueta, _tasa in TASAS_IVA_COMPRA:
+            self.campo_tasa_iva.addItem(etiqueta)
+        for indice, (_etiqueta, tasa) in enumerate(TASAS_IVA_COMPRA):
+            if tasa == compra["tasa_iva"]:
+                self.campo_tasa_iva.setCurrentIndex(indice)
+                break
+        self.campo_tasa_iva.currentIndexChanged.connect(self._recalcular_iva)
+        formulario.addRow("Tasa IVA", self.campo_tasa_iva)
+
+        self.campo_iva = CampoDecimal()
+        self.campo_iva.setRange(0, 99_999_999)
+        self.campo_iva.setDecimals(2)
+        self.campo_iva.setValue(float(compra["iva"]))
+        formulario.addRow("IVA", self.campo_iva)
+
+        pie = QHBoxLayout()
+        boton_cancelar = QPushButton("Cancelar")
+        boton_cancelar.clicked.connect(self.reject)
+        pie.addWidget(boton_cancelar)
+        boton_guardar = QPushButton("Guardar corrección")
+        boton_guardar.clicked.connect(self._guardar)
+        pie.addWidget(boton_guardar)
+        formulario.addRow(pie)
+
+    def _tasa_iva_elegida(self) -> Decimal:
+        return TASAS_IVA_COMPRA[self.campo_tasa_iva.currentIndex()][1]
+
+    def _recalcular_iva(self) -> None:
+        configuracion = datos_configuracion.obtener_configuracion(self.conexion)
+        decimales = configuracion["redondeo_decimales"]
+        monto = Decimal(str(self.campo_monto.value()))
+        iva = calcular_iva_discriminado(monto, True, self._tasa_iva_elegida(), decimales)
+        self.campo_iva.blockSignals(True)
+        self.campo_iva.setValue(float(iva))
+        self.campo_iva.blockSignals(False)
+
+    def _guardar(self) -> None:
+        try:
+            servicio_compras.editar_compra(
+                self.conexion,
+                self.compra_id,
+                proveedor_id=self.campo_proveedor.currentData(),
+                fecha=self.campo_fecha.date().toString("yyyy-MM-dd"),
+                numero_factura=self.campo_numero.text().strip(),
+                monto=Decimal(str(self.campo_monto.value())),
+                tasa_iva=self._tasa_iva_elegida(),
+                iva=Decimal(str(self.campo_iva.value())),
+            )
+        except ValueError as error:
+            QMessageBox.warning(self, "No se pudo guardar", str(error))
+            return
+        self.accept()
+
+
 class PaginaComprasProveedores(QWidget):
     def __init__(self, conexion: sqlite3.Connection) -> None:
         super().__init__()
@@ -234,7 +324,16 @@ class PaginaComprasProveedores(QWidget):
         self._tabla_compras.horizontalHeader().setStretchLastSection(True)
         self._tabla_compras.verticalHeader().setVisible(False)
         self._tabla_compras.setEditTriggers(QTableWidget.NoEditTriggers)
+        self._tabla_compras.setSelectionBehavior(QTableWidget.SelectRows)
         columna_izquierda.addWidget(self._tabla_compras)
+        botones_compra = QHBoxLayout()
+        boton_editar_compra = QPushButton("Editar factura seleccionada")
+        boton_editar_compra.clicked.connect(self._editar_compra_seleccionada)
+        botones_compra.addWidget(boton_editar_compra)
+        boton_eliminar_compra = QPushButton("Eliminar factura seleccionada")
+        boton_eliminar_compra.clicked.connect(self._eliminar_compra_seleccionada)
+        botones_compra.addWidget(boton_eliminar_compra)
+        columna_izquierda.addLayout(botones_compra)
         layout.addLayout(columna_izquierda, stretch=2)
 
         grupo = QGroupBox("Nueva factura")
@@ -283,13 +382,49 @@ class PaginaComprasProveedores(QWidget):
             iva_texto = formato_moneda(compra["iva"])
             if compra["iva_manual"]:
                 iva_texto += " (manual)"
-            self._tabla_compras.setItem(fila, 0, QTableWidgetItem(proveedor["nombre"]))
+            item_proveedor = QTableWidgetItem(proveedor["nombre"])
+            item_proveedor.setData(Qt.UserRole, compra["id"])
+            self._tabla_compras.setItem(fila, 0, item_proveedor)
             self._tabla_compras.setItem(fila, 1, QTableWidgetItem(compra["numero_factura"]))
             self._tabla_compras.setItem(fila, 2, QTableWidgetItem(formato_fecha(compra["fecha"])))
             self._tabla_compras.setItem(fila, 3, QTableWidgetItem(formato_moneda(compra["monto"])))
             self._tabla_compras.setItem(fila, 4, QTableWidgetItem(f"{compra['tasa_iva']}%"))
             self._tabla_compras.setItem(fila, 5, QTableWidgetItem(iva_texto))
         ajustar_columnas(self._tabla_compras)
+
+    def _editar_compra_seleccionada(self) -> None:
+        fila = self._tabla_compras.currentRow()
+        if fila < 0:
+            QMessageBox.warning(self, "Nada seleccionado", "Elegí una factura de la lista.")
+            return
+        compra_id = self._tabla_compras.item(fila, 0).data(Qt.UserRole)
+        compra = datos_compras.obtener_compra(self.conexion, compra_id)
+        dialogo = _DialogoEditarCompra(self.conexion, compra, self)
+        if dialogo.exec() == QDialog.Accepted:
+            self._cargar_compras()
+
+    def _eliminar_compra_seleccionada(self) -> None:
+        fila = self._tabla_compras.currentRow()
+        if fila < 0:
+            QMessageBox.warning(self, "Nada seleccionado", "Elegí una factura de la lista.")
+            return
+        compra_id = self._tabla_compras.item(fila, 0).data(Qt.UserRole)
+        compra = datos_compras.obtener_compra(self.conexion, compra_id)
+        proveedor = datos_proveedores.obtener_proveedor(self.conexion, compra["proveedor_id"])
+        respuesta = QMessageBox.question(
+            self,
+            "Eliminar factura",
+            f"¿Eliminar la factura {compra['numero_factura']} de {proveedor['nombre']} por "
+            f"{formato_moneda(compra['monto'])}? Esta acción no se puede deshacer.",
+        )
+        if respuesta != QMessageBox.Yes:
+            return
+        try:
+            servicio_compras.eliminar_compra(self.conexion, compra_id)
+        except ValueError as error:
+            QMessageBox.warning(self, "No se pudo eliminar", str(error))
+            return
+        self._cargar_compras()
 
     def _tasa_iva_elegida(self) -> Decimal:
         return TASAS_IVA_COMPRA[self._campo_compra_tasa_iva.currentIndex()][1]

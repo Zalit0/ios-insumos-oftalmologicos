@@ -12,7 +12,7 @@ from ios.services import clientes as servicio_clientes
 from ios.services import comprobantes as servicio_comprobantes
 from ios.services import proveedores as servicio_proveedores
 from ios.services.cobranzas import DatosCheque, Pago, asentar_cobranza
-from ios.services.compras import alta_compra, listar_compras
+from ios.services.compras import alta_compra, editar_compra, eliminar_compra, listar_compras
 from ios.services.pagos_proveedor import listar_pagos_proveedor, registrar_pago_proveedor
 
 
@@ -131,6 +131,66 @@ def test_iva_manual_igual_al_calculado_no_se_marca_manual(conexion, lentex):
 
     compra = [c for c in listar_compras(conexion) if c["id"] == compra_id][0]
     assert compra["iva_manual"] == 0
+
+
+# --- editar / eliminar una factura cargada por error ---
+
+
+def test_editar_compra_corrige_el_monto_y_recalcula_el_iva(conexion, lentex):
+    compra_id = alta_compra(conexion, lentex, "2024-03-07", "0001", Decimal("121000"))
+
+    editar_compra(conexion, compra_id, monto=Decimal("242000"))
+
+    compra = [c for c in listar_compras(conexion) if c["id"] == compra_id][0]
+    assert compra["monto"] == Decimal("242000")
+    assert compra["iva"] == Decimal("42000")
+    assert compra["iva_manual"] == 0
+
+
+def test_editar_compra_con_iva_explicito_lo_marca_manual(conexion, lentex):
+    compra_id = alta_compra(conexion, lentex, "2024-03-07", "0001", Decimal("121000"))
+
+    editar_compra(conexion, compra_id, iva=Decimal("20998"))
+
+    compra = [c for c in listar_compras(conexion) if c["id"] == compra_id][0]
+    assert compra["monto"] == Decimal("121000")
+    assert compra["iva"] == Decimal("20998")
+    assert compra["iva_manual"] == 1
+
+
+def test_editar_compra_sin_tocar_un_campo_lo_conserva(conexion, lentex):
+    compra_id = alta_compra(conexion, lentex, "2024-03-07", "0001-00012345", Decimal("121000"))
+
+    editar_compra(conexion, compra_id, fecha="2024-03-08")
+
+    compra = [c for c in listar_compras(conexion) if c["id"] == compra_id][0]
+    assert compra["fecha"] == "2024-03-08"
+    assert compra["numero_factura"] == "0001-00012345"
+    assert compra["monto"] == Decimal("121000")
+
+
+def test_editar_una_compra_inexistente_falla(conexion):
+    with pytest.raises(ValueError):
+        editar_compra(conexion, 9999, monto=Decimal("1000"))
+
+
+def test_editar_compra_a_un_proveedor_inexistente_falla(conexion, lentex):
+    compra_id = alta_compra(conexion, lentex, "2024-03-07", "0001", Decimal("121000"))
+    with pytest.raises(ValueError):
+        editar_compra(conexion, compra_id, proveedor_id=9999)
+
+
+def test_eliminar_compra_la_saca_del_listado(conexion, lentex):
+    compra_id = alta_compra(conexion, lentex, "2024-03-07", "0001", Decimal("121000"))
+
+    eliminar_compra(conexion, compra_id)
+
+    assert listar_compras(conexion) == []
+
+
+def test_eliminar_una_compra_inexistente_falla(conexion):
+    with pytest.raises(ValueError):
+        eliminar_compra(conexion, 9999)
 
 
 def test_pago_a_proveedor_genera_egreso_de_caja(conexion, lentex, formas_pago):

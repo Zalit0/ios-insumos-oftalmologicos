@@ -12,11 +12,12 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from ios.data import compras as datos_compras
 from ios.data.db import conectar
 from ios.services import proveedores as servicio_proveedores
+from ios.services.compras import alta_compra
 from ios.ui.pages.compras_proveedores import PaginaComprasProveedores
 
 
@@ -125,3 +126,73 @@ def test_tabla_no_muestra_marca_cuando_el_iva_es_calculado(app, conexion, lentex
     pagina._guardar_compra()
 
     assert "(manual)" not in pagina._tabla_compras.item(0, 5).text()
+
+
+# --- editar / eliminar una factura desde la pantalla ---
+
+
+def test_editar_sin_seleccionar_nada_avisa(app, conexion, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: None))
+    pagina = PaginaComprasProveedores(conexion)
+
+    pagina._editar_compra_seleccionada()  # no debe explotar
+
+
+def test_eliminar_sin_seleccionar_nada_avisa(app, conexion, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: None))
+    pagina = PaginaComprasProveedores(conexion)
+
+    pagina._eliminar_compra_seleccionada()  # no debe explotar
+
+
+def test_editar_compra_corrige_el_monto_en_la_tabla(app, conexion, lentex, monkeypatch):
+    compra_id = alta_compra(conexion, lentex, "2024-03-07", "0001", Decimal("150000000"))
+
+    def _exec_falso(self):
+        self.campo_monto.setValue(15000)
+        self._guardar()
+        return QDialog.Accepted
+
+    monkeypatch.setattr(QDialog, "exec", _exec_falso)
+    pagina = PaginaComprasProveedores(conexion)
+    pagina._tabla_compras.setCurrentCell(0, 0)
+
+    pagina._editar_compra_seleccionada()
+
+    assert pagina._tabla_compras.item(0, 3).text() == "$ 15.000,00"
+    assert datos_compras.obtener_compra(conexion, compra_id)["monto"] == Decimal("15000")
+
+
+def test_cancelar_editar_no_cambia_nada(app, conexion, lentex, monkeypatch):
+    alta_compra(conexion, lentex, "2024-03-07", "0001", Decimal("15000"))
+    monkeypatch.setattr(QDialog, "exec", lambda self: QDialog.Rejected)
+    pagina = PaginaComprasProveedores(conexion)
+    pagina._tabla_compras.setCurrentCell(0, 0)
+
+    pagina._editar_compra_seleccionada()
+
+    assert pagina._tabla_compras.item(0, 3).text() == "$ 15.000,00"
+
+
+def test_eliminar_compra_confirmada_la_saca_de_la_tabla(app, conexion, lentex, monkeypatch):
+    compra_id = alta_compra(conexion, lentex, "2024-03-07", "0001", Decimal("15000"))
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    pagina = PaginaComprasProveedores(conexion)
+    pagina._tabla_compras.setCurrentCell(0, 0)
+
+    pagina._eliminar_compra_seleccionada()
+
+    assert pagina._tabla_compras.rowCount() == 0
+    assert datos_compras.obtener_compra(conexion, compra_id) is None
+
+
+def test_eliminar_compra_sin_confirmar_no_hace_nada(app, conexion, lentex, monkeypatch):
+    compra_id = alta_compra(conexion, lentex, "2024-03-07", "0001", Decimal("15000"))
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.No))
+    pagina = PaginaComprasProveedores(conexion)
+    pagina._tabla_compras.setCurrentCell(0, 0)
+
+    pagina._eliminar_compra_seleccionada()
+
+    assert pagina._tabla_compras.rowCount() == 1
+    assert datos_compras.obtener_compra(conexion, compra_id) is not None

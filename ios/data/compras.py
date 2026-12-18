@@ -32,6 +32,16 @@ def obtener_compra(conexion: sqlite3.Connection, compra_id: int) -> sqlite3.Row 
     return conexion.execute("SELECT * FROM compras WHERE id = ?", (compra_id,)).fetchone()
 
 
+def actualizar_compra(conexion: sqlite3.Connection, compra_id: int, campos: dict) -> None:
+    columnas = ", ".join(f"{campo} = ?" for campo in campos)
+    valores = list(campos.values()) + [compra_id]
+    conexion.execute(f"UPDATE compras SET {columnas} WHERE id = ?", valores)
+
+
+def eliminar_compra(conexion: sqlite3.Connection, compra_id: int) -> None:
+    conexion.execute("DELETE FROM compras WHERE id = ?", (compra_id,))
+
+
 def obtener_compra_por_pedido(conexion: sqlite3.Connection, pedido_id: int) -> sqlite3.Row | None:
     return conexion.execute("SELECT * FROM compras WHERE pedido_id = ?", (pedido_id,)).fetchone()
 
