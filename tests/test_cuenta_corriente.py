@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from ios.data import recibos as datos_recibos
 from ios.data.db import conectar
 from ios.services import clientes as servicio_clientes
 from ios.services import comprobantes as servicio_comprobantes
@@ -453,6 +454,54 @@ def test_estado_de_cuenta_solo_pendientes_filtra_por_periodo(
     croma_todo = next(s for s in estado_sin_filtro.sucursales if s.nombre == "Croma")
     assert {c.comprobante_id for c in croma_todo.comprobantes} == {pendiente_marzo, pendiente_abril}
     assert estado_sin_filtro.saldo_consolidado == Decimal("1125.00")
+
+
+def test_solo_pendientes_el_saldo_mostrado_coincide_con_la_suma_de_lo_listado(
+    conexion, rto_id, croma
+):
+    """Caso real (MIRAGE y JORGE, importación de dic/2026): un remito
+    quedó duplicado al importar, y el recibo que lo pagaba también se
+    importó dos veces, aplicado dos veces al mismo duplicado. Un
+    comprobante queda pendiente por su monto completo (nunca se le
+    aplicó nada) y su duplicado queda con saldo negativo (se le aplicó el
+    doble). Antes del fix, el "saldo pendiente" de la sucursal usaba el
+    total real (que neteaba ese saldo negativo en silencio) en vez de la
+    suma de lo efectivamente listado, así que no coincidía con la tabla
+    del PDF."""
+    cliente_id, sucursales = croma
+    pendiente_real = servicio_comprobantes.alta_comprobante(
+        conexion, rto_id, "37254", "2026-10-22", cliente_id, sucursales["Croma"], Decimal("20552"),
+        descuento_pct=Decimal("0"),
+    )
+    duplicado_pagado_de_mas = servicio_comprobantes.alta_comprobante(
+        conexion, rto_id, "37254", "2026-10-22", cliente_id, sucursales["Croma"], Decimal("20552"),
+        descuento_pct=Decimal("0"), forzar_numero_repetido=True,
+    )
+    for _ in range(2):
+        recibo_id = datos_recibos.insertar_recibo(
+            conexion, datos_recibos.siguiente_numero_recibo(conexion), "2026-10-22",
+            cliente_id, Decimal("20552"), origen="importado",
+        )
+        datos_recibos.insertar_aplicacion_pago(
+            conexion, recibo_id, duplicado_pagado_de_mas, Decimal("20552")
+        )
+    conexion.commit()
+
+    estado_real = estado_de_cuenta_cliente(conexion, cliente_id)
+    croma_real = next(s for s in estado_real.sucursales if s.nombre == "Croma")
+    assert croma_real.saldo == Decimal("0")  # 20552 pendiente - 20552 sobre-aplicado
+
+    estado = estado_de_cuenta_solo_pendientes(conexion, cliente_id)
+    croma_pendientes = next(s for s in estado.sucursales if s.nombre == "Croma")
+
+    assert [c.comprobante_id for c in croma_pendientes.comprobantes] == [pendiente_real]
+    # el saldo mostrado por sucursal coincide con la suma de lo listado
+    assert croma_pendientes.saldo == Decimal("20552")
+    # el sobre-aplicado pasa a ser saldo a favor, no desaparece
+    assert estado.saldo_a_favor == Decimal("20552")
+    # el consolidado final no cambia: sigue siendo el real del cliente
+    assert estado.saldo_consolidado == Decimal("0")
+    assert estado.saldo_consolidado == estado_real.saldo_consolidado
 
 
 def test_desglose_pagos_comprobante_de_septiembre_cancelado_en_octubre(

@@ -117,40 +117,55 @@ def estado_de_cuenta_solo_pendientes(
     emisión del comprobante: solo entran los del período elegido, y el
     saldo de la sucursal y el consolidado pasan a ser la suma de lo
     efectivamente listado (no el total histórico). Sin esos parámetros,
-    el comportamiento es el de siempre: todo lo pendiente a hoy, y el
-    saldo es el total real del cliente."""
-    estado = estado_de_cuenta_cliente(conexion, cliente_id)
-    sucursales_pendientes = [
-        EstadoCuentaSucursal(
-            sucursal_id=sucursal.sucursal_id,
-            nombre=sucursal.nombre,
-            comprobantes=[
-                c for c in sucursal.comprobantes
-                if c.saldo > 0
-                and (fecha_desde is None or c.fecha >= fecha_desde)
-                and (fecha_hasta is None or c.fecha <= fecha_hasta)
-            ],
-            saldo=sucursal.saldo,
-        )
-        for sucursal in estado.sucursales
-    ]
+    todo lo pendiente a hoy.
 
-    if fecha_desde is None and fecha_hasta is None:
-        saldo_comprobantes = estado.saldo_comprobantes
-        saldo_consolidado = estado.saldo_consolidado
-    else:
-        for sucursal in sucursales_pendientes:
-            sucursal.saldo = sum((c.saldo for c in sucursal.comprobantes), Decimal(0))
-        saldo_comprobantes = sum((s.saldo for s in sucursales_pendientes), Decimal(0))
-        saldo_consolidado = calcular_saldo_cliente(
-            (s.saldo for s in sucursales_pendientes), estado.saldo_a_favor
+    El "saldo pendiente" por sucursal (y el total) es siempre la suma de
+    los comprobantes efectivamente listados, para que el reporte sea
+    autoconsistente. Un comprobante sobre-aplicado (saldo negativo, por
+    ejemplo por un recibo duplicado al importar) no entra en el listado
+    de pendientes, pero tampoco desaparece del cálculo: se suma al saldo
+    a favor, porque en los hechos es un crédito del cliente (caso real:
+    MIRAGE y JORGE, dic/2026 — un remito duplicado en la importación
+    quedó sin pagar mientras su duplicado quedaba pagado dos veces; antes
+    de este fix esa diferencia se restaba en silencio del "saldo
+    pendiente" mostrado, sin que se notara en el PDF que no coincidía con
+    la suma de los comprobantes listados)."""
+    estado = estado_de_cuenta_cliente(conexion, cliente_id)
+
+    sucursales_pendientes = []
+    exceso_aplicado = Decimal(0)
+    for sucursal in estado.sucursales:
+        comprobantes_periodo = [
+            c for c in sucursal.comprobantes
+            if (fecha_desde is None or c.fecha >= fecha_desde)
+            and (fecha_hasta is None or c.fecha <= fecha_hasta)
+        ]
+        exceso_aplicado += sum(
+            (c.saldo for c in comprobantes_periodo if c.saldo < 0), Decimal(0)
         )
+        comprobantes_pendientes = [c for c in comprobantes_periodo if c.saldo > 0]
+        sucursales_pendientes.append(
+            EstadoCuentaSucursal(
+                sucursal_id=sucursal.sucursal_id,
+                nombre=sucursal.nombre,
+                comprobantes=comprobantes_pendientes,
+                saldo=sum((c.saldo for c in comprobantes_pendientes), Decimal(0)),
+            )
+        )
+
+    saldo_comprobantes = sum((s.saldo for s in sucursales_pendientes), Decimal(0))
+    # exceso_aplicado es <= 0 (solo suma saldos negativos): restarlo suma
+    # su valor absoluto al saldo a favor.
+    saldo_a_favor = estado.saldo_a_favor - exceso_aplicado
+    saldo_consolidado = calcular_saldo_cliente(
+        (s.saldo for s in sucursales_pendientes), saldo_a_favor
+    )
 
     return EstadoCuentaCliente(
         cliente_id=estado.cliente_id,
         sucursales=sucursales_pendientes,
         saldo_comprobantes=saldo_comprobantes,
-        saldo_a_favor=estado.saldo_a_favor,
+        saldo_a_favor=saldo_a_favor,
         saldo_consolidado=saldo_consolidado,
     )
 

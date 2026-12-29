@@ -312,6 +312,26 @@ def test_remito_repetido_genera_un_conflicto_con_opciones(tmp_path):
     assert conflicto.sugerida == OPCION_REMITO_IMPORTAR_AMBOS
 
 
+def test_remito_repetido_con_el_mismo_monto_sugiere_omitir(tmp_path):
+    """Caso real (MIRAGE y JORGE, importación de dic/2026): el mismo
+    remito cargado dos veces con el mismo monto final es, con altísima
+    probabilidad, un error de carga, no dos remitos legítimos que
+    reusaron el número -- a diferencia de cuando el monto difiere
+    (ahí se sigue sugiriendo importar ambos, ver el test de arriba)."""
+    ruta = _crear_libro(tmp_path, {
+        "LA OPTICA": [
+            _fila_remito(date(2024, 3, 1), 45126, 1000, 20, 800, False, 0),
+            _fila_remito(date(2024, 3, 2), 45126, 1000, 20, 800, False, 0),
+        ]
+    })
+    vista = leer_archivo(ruta, "2024-03")
+
+    conflicto = next(c for c in vista.conflictos if c.tipo == "remito_repetido")
+    assert conflicto.opciones == [OPCION_REMITO_IMPORTAR_AMBOS, OPCION_REMITO_OMITIR]
+    assert conflicto.sugerida == OPCION_REMITO_OMITIR
+    assert "mismo monto" in conflicto.descripcion
+
+
 def test_omitir_remito_repetido_no_lo_importa(tmp_path, conexion):
     ruta = _crear_libro(tmp_path, {
         "LA OPTICA": [

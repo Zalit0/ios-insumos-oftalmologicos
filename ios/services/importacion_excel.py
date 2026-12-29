@@ -196,6 +196,7 @@ def leer_archivo(ruta: Path | str, mes: str, decimales: int = 2) -> VistaPreviaI
         remitos: list[RemitoImportado] = []
         grupos_recibo: dict[tuple, ReciboImportado] = {}
         apariciones_en_hoja: dict[str, int] = {}
+        montos_por_numero_en_hoja: dict[str, list[Decimal]] = {}
 
         for fila in range(fila_encabezado + 1, ws.max_row + 1):
             (
@@ -207,29 +208,47 @@ def leer_archivo(ruta: Path | str, mes: str, decimales: int = 2) -> VistaPreviaI
             numero_original = str(numero).strip() if es_remito else None
 
             if es_remito:
-                apariciones_en_hoja[numero_original] = apariciones_en_hoja.get(numero_original, 0) + 1
-                if apariciones_en_hoja[numero_original] > 1:
-                    anomalias.append(Anomalia(
-                        "remito_repetido", nombre_hoja,
-                        f"El remito {numero_original} aparece más de una vez en esta hoja.",
-                        fila,
-                    ))
-                    conflictos.append(Conflicto(
-                        id=f"remito_repetido:{nombre_hoja}:{fila}",
-                        tipo="remito_repetido",
-                        hoja=nombre_hoja,
-                        fila=fila,
-                        descripcion=f"El remito {numero_original} aparece más de una vez en esta hoja.",
-                        opciones=[OPCION_REMITO_IMPORTAR_AMBOS, OPCION_REMITO_OMITIR],
-                        sugerida=OPCION_REMITO_IMPORTAR_AMBOS,
-                    ))
-                remitos_vistos_global.setdefault(numero_original, []).append(nombre_hoja)
-
                 con_iva = iva_si_no == "SI"
                 monto_lista_dec = cuantizar(_a_decimal(monto), decimales)
                 descuento_dec = _a_decimal(descuento) if descuento is not None else Decimal(0)
                 final_dec = cuantizar(_a_decimal(final), decimales)
                 iva_dec = cuantizar(_a_decimal(iva_monto) if iva_monto is not None else Decimal(0), decimales)
+
+                apariciones_en_hoja[numero_original] = apariciones_en_hoja.get(numero_original, 0) + 1
+                montos_previos = montos_por_numero_en_hoja.setdefault(numero_original, [])
+                if apariciones_en_hoja[numero_original] > 1:
+                    # Mismo número Y mismo monto final: con altísima
+                    # probabilidad es la misma factura cargada dos veces
+                    # (caso real: MIRAGE y JORGE, importación de dic/2026,
+                    # que dejó un remito pagado el doble y su duplicado sin
+                    # pagar nunca). Si el monto difiere, puede ser un
+                    # número reutilizado legítimamente, así que ahí se
+                    # sigue sugiriendo importar ambos.
+                    es_posible_duplicado_exacto = final_dec in montos_previos
+                    if es_posible_duplicado_exacto:
+                        descripcion = (
+                            f"El remito {numero_original} aparece más de una vez en esta hoja, "
+                            f"con el mismo monto ({final_dec}): probablemente esté cargado dos "
+                            f"veces por error."
+                        )
+                        sugerida = OPCION_REMITO_OMITIR
+                    else:
+                        descripcion = (
+                            f"El remito {numero_original} aparece más de una vez en esta hoja."
+                        )
+                        sugerida = OPCION_REMITO_IMPORTAR_AMBOS
+                    anomalias.append(Anomalia("remito_repetido", nombre_hoja, descripcion, fila))
+                    conflictos.append(Conflicto(
+                        id=f"remito_repetido:{nombre_hoja}:{fila}",
+                        tipo="remito_repetido",
+                        hoja=nombre_hoja,
+                        fila=fila,
+                        descripcion=descripcion,
+                        opciones=[OPCION_REMITO_IMPORTAR_AMBOS, OPCION_REMITO_OMITIR],
+                        sugerida=sugerida,
+                    ))
+                montos_previos.append(final_dec)
+                remitos_vistos_global.setdefault(numero_original, []).append(nombre_hoja)
 
                 esperado = (
                     cuantizar(final_dec * TASA_IVA_HISTORICA / (Decimal(100) + TASA_IVA_HISTORICA), decimales)
