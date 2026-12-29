@@ -95,35 +95,60 @@ def tiene_pagos_aplicados(conexion: sqlite3.Connection, comprobante_id: int) -> 
     return datos_recibos.total_aplicado_a_comprobante(conexion, comprobante_id) > 0
 
 
-def _validar_numero_y_cliente(
+def _normalizar_numero(numero: str) -> str:
+    numero = str(numero).strip()
+    if not numero:
+        raise ValueError("El número de comprobante es obligatorio.")
+    return numero
+
+
+def _obtener_cliente_o_fallar(conexion: sqlite3.Connection, cliente_id: int) -> sqlite3.Row:
+    cliente = datos_clientes.obtener_cliente(conexion, cliente_id)
+    if cliente is None:
+        raise ValueError(f"No existe el cliente {cliente_id}.")
+    return cliente
+
+
+def _chequear_numero_duplicado(
     conexion: sqlite3.Connection,
     tipo_comprobante_id: int,
     numero: str,
     cliente_id: int,
+    monto_final: Decimal | None,
     forzar_numero_repetido: bool,
-) -> tuple[str, sqlite3.Row]:
-    numero = str(numero).strip()
-    if not numero:
-        raise ValueError("El número de comprobante es obligatorio.")
-
-    coincidencias = buscar_coincidencias_numero(conexion, tipo_comprobante_id, numero)
+    excluir_comprobante_id: int | None = None,
+) -> None:
+    """Si ``forzar_numero_repetido`` es False, bloquea cuando ya existe un
+    comprobante vigente de ese tipo y número para este mismo cliente (D1:
+    entre clientes distintos nunca bloquea, solo avisa). Si además el
+    monto final coincide con el del existente, el mensaje lo marca como
+    probable carga duplicada en vez de un simple número repetido (caso
+    real: MIRAGE y JORGE, importación de dic/2026, aunque ahí el problema
+    fue la importación masiva; esto cubre el mismo error al cargar a
+    mano)."""
+    coincidencias = buscar_coincidencias_numero(
+        conexion, tipo_comprobante_id, numero, excluir_comprobante_id=excluir_comprobante_id,
+    )
     coincidencia_mismo_cliente = next(
         (c for c in coincidencias if c.cliente_id == cliente_id), None
     )
-    if coincidencia_mismo_cliente is not None and not forzar_numero_repetido:
-        raise NumeroDuplicadoError(
-            f"Ya existe el comprobante {numero} de este cliente, del "
-            f"{coincidencia_mismo_cliente.fecha} por {coincidencia_mismo_cliente.monto_final}."
-        )
+    if coincidencia_mismo_cliente is None or forzar_numero_repetido:
+        return
     # Un número repetido en OTRO cliente nunca bloquea (D1): se guarda
     # igual. Queda a cargo de quien llama mostrar el aviso informativo con
     # las coincidencias ya calculadas arriba.
 
-    cliente = datos_clientes.obtener_cliente(conexion, cliente_id)
-    if cliente is None:
-        raise ValueError(f"No existe el cliente {cliente_id}.")
-
-    return numero, cliente
+    if monto_final is not None and coincidencia_mismo_cliente.monto_final == monto_final:
+        raise NumeroDuplicadoError(
+            f"Ya existe el comprobante {numero} de este cliente, del "
+            f"{coincidencia_mismo_cliente.fecha}, por el mismo monto "
+            f"({coincidencia_mismo_cliente.monto_final}): probablemente sea el mismo "
+            f"comprobante cargado dos veces."
+        )
+    raise NumeroDuplicadoError(
+        f"Ya existe el comprobante {numero} de este cliente, del "
+        f"{coincidencia_mismo_cliente.fecha} por {coincidencia_mismo_cliente.monto_final}."
+    )
 
 
 def siguiente_numero_comprobante(conexion: sqlite3.Connection, tipo_comprobante_id: int) -> str:
@@ -150,9 +175,8 @@ def alta_comprobante(
     notas: str | None = None,
     forzar_numero_repetido: bool = False,
 ) -> int:
-    numero, cliente = _validar_numero_y_cliente(
-        conexion, tipo_comprobante_id, numero, cliente_id, forzar_numero_repetido
-    )
+    numero = _normalizar_numero(numero)
+    cliente = _obtener_cliente_o_fallar(conexion, cliente_id)
 
     if descuento_pct is None:
         descuento_pct = cliente["descuento_default"]
@@ -160,6 +184,10 @@ def alta_comprobante(
         con_iva = bool(cliente["con_iva_default"])
 
     monto_final, iva_discriminado = _calcular_montos(conexion, monto_lista, descuento_pct, con_iva)
+
+    _chequear_numero_duplicado(
+        conexion, tipo_comprobante_id, numero, cliente_id, monto_final, forzar_numero_repetido,
+    )
 
     comprobante_id = datos.insertar_comprobante(
         conexion,
@@ -200,9 +228,8 @@ def alta_comprobante_con_detalle(
     if not renglones:
         raise ValueError("El comprobante necesita al menos un renglón de detalle.")
 
-    numero, cliente = _validar_numero_y_cliente(
-        conexion, tipo_comprobante_id, numero, cliente_id, forzar_numero_repetido
-    )
+    numero = _normalizar_numero(numero)
+    cliente = _obtener_cliente_o_fallar(conexion, cliente_id)
 
     if descuento_pct is None:
         descuento_pct = cliente["descuento_default"]
@@ -257,6 +284,10 @@ def alta_comprobante_con_detalle(
 
     monto_final, iva_discriminado = _calcular_montos(conexion, monto_lista, descuento_pct, con_iva)
 
+    _chequear_numero_duplicado(
+        conexion, tipo_comprobante_id, numero, cliente_id, monto_final, forzar_numero_repetido,
+    )
+
     comprobante_id = datos.insertar_comprobante(
         conexion, tipo_comprobante_id, numero, fecha, cliente_id, sucursal_id,
         monto_lista, descuento_pct, monto_final, con_iva, iva_discriminado,
@@ -294,25 +325,6 @@ def editar_comprobante(
     if comprobante["estado"] != "vigente":
         raise ValueError("No se puede editar un comprobante anulado.")
 
-    if "numero" in campos:
-        numero_nuevo = str(campos["numero"]).strip()
-        if not numero_nuevo:
-            raise ValueError("El número de comprobante es obligatorio.")
-        campos["numero"] = numero_nuevo
-
-        coincidencias = buscar_coincidencias_numero(
-            conexion, comprobante["tipo_comprobante_id"], numero_nuevo,
-            excluir_comprobante_id=comprobante_id,
-        )
-        coincidencia_mismo_cliente = next(
-            (c for c in coincidencias if c.cliente_id == comprobante["cliente_id"]), None
-        )
-        if coincidencia_mismo_cliente is not None and not forzar_numero_repetido:
-            raise NumeroDuplicadoError(
-                f"Ya existe el comprobante {numero_nuevo} de este cliente, del "
-                f"{coincidencia_mismo_cliente.fecha} por {coincidencia_mismo_cliente.monto_final}."
-            )
-
     recalcula = {"monto_lista", "descuento_pct", "con_iva"} & campos.keys()
     if recalcula and tiene_pagos_aplicados(conexion, comprobante_id):
         raise ValueError(
@@ -332,6 +344,17 @@ def editar_comprobante(
         campos["iva_discriminado"] = iva_discriminado
         if "con_iva" in campos:
             campos["con_iva"] = int(con_iva)
+    else:
+        monto_final = comprobante["monto_final"]
+
+    if "numero" in campos:
+        numero_nuevo = _normalizar_numero(campos["numero"])
+        campos["numero"] = numero_nuevo
+        _chequear_numero_duplicado(
+            conexion, comprobante["tipo_comprobante_id"], numero_nuevo,
+            comprobante["cliente_id"], monto_final, forzar_numero_repetido,
+            excluir_comprobante_id=comprobante_id,
+        )
 
     datos.actualizar_comprobante(conexion, comprobante_id, campos)
     conexion.commit()

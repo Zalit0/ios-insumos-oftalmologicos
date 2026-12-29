@@ -96,6 +96,37 @@ def test_numero_repetido_se_rechaza_sin_forzar(conexion, rto_id, croma):
         )
 
 
+def test_numero_repetido_con_el_mismo_monto_avisa_de_la_probable_duplicacion(
+    conexion, rto_id, croma
+):
+    """Caso real (MIRAGE y JORGE, importación de dic/2026): cuando el
+    número Y el monto final coinciden, el mensaje lo marca como probable
+    carga duplicada, para que quien está cargando a mano se dé cuenta sin
+    tener que comparar los montos mentalmente."""
+    cliente_id, sucursal_id = croma
+    servicio.alta_comprobante(
+        conexion, rto_id, "45126", "2024-03-10", cliente_id, sucursal_id, Decimal("1000")
+    )
+
+    with pytest.raises(servicio.NumeroDuplicadoError, match="probablemente sea el mismo"):
+        servicio.alta_comprobante(
+            conexion, rto_id, "45126", "2024-03-11", cliente_id, sucursal_id, Decimal("1000")
+        )
+
+
+def test_numero_repetido_con_distinto_monto_no_menciona_duplicacion(conexion, rto_id, croma):
+    cliente_id, sucursal_id = croma
+    servicio.alta_comprobante(
+        conexion, rto_id, "45126", "2024-03-10", cliente_id, sucursal_id, Decimal("1000")
+    )
+
+    with pytest.raises(servicio.NumeroDuplicadoError) as excinfo:
+        servicio.alta_comprobante(
+            conexion, rto_id, "45126", "2024-03-11", cliente_id, sucursal_id, Decimal("2000")
+        )
+    assert "probablemente" not in str(excinfo.value)
+
+
 def test_numero_repetido_se_permite_forzando(conexion, rto_id, croma):
     cliente_id, sucursal_id = croma
     servicio.alta_comprobante(
@@ -158,6 +189,24 @@ def test_registrar_devolucion_ya_repuesto_guarda_una_compensacion(conexion, rto_
     servicio.registrar_devolucion(conexion, comprobante_id, ya_repuesto=True)
 
     assert datos_compensaciones.obtener_cantidad_compensada(conexion, organico, "Neutro") == 2
+
+
+def test_numero_repetido_con_detalle_y_mismo_monto_tambien_avisa(conexion, rto_id, croma):
+    from ios.services.comprobantes import RenglonDetalle
+    from ios.services.tipos_cristal import alta_tipo_cristal
+
+    cliente_id, sucursal_id = croma
+    organico = alta_tipo_cristal(conexion, "Orgánico blanco", Decimal("4770"))
+    servicio.alta_comprobante_con_detalle(
+        conexion, rto_id, "45113", "2024-03-05", cliente_id, sucursal_id,
+        renglones=[RenglonDetalle(graduacion="Neutro", cantidad=2, tipo_cristal_id=organico)],
+    )
+
+    with pytest.raises(servicio.NumeroDuplicadoError, match="probablemente sea el mismo"):
+        servicio.alta_comprobante_con_detalle(
+            conexion, rto_id, "45113", "2024-03-06", cliente_id, sucursal_id,
+            renglones=[RenglonDetalle(graduacion="Neutro", cantidad=2, tipo_cristal_id=organico)],
+        )
 
 
 def test_registrar_devolucion_sin_marcar_ya_repuesto_no_compensa(conexion, rto_id, croma):
@@ -308,7 +357,7 @@ def test_editar_numero_a_uno_repetido_del_mismo_cliente_pide_confirmar(conexion,
         conexion, rto_id, "45301", "2024-03-06", cliente_id, sucursal_id, Decimal("1000")
     )
 
-    with pytest.raises(servicio.NumeroDuplicadoError):
+    with pytest.raises(servicio.NumeroDuplicadoError, match="probablemente sea el mismo"):
         servicio.editar_comprobante(conexion, otro_id, numero="45300")
 
     # Con forzar, sí se puede.
