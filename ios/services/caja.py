@@ -14,12 +14,21 @@ from decimal import Decimal
 
 from ios.data import caja as datos_caja
 from ios.data import cierres_caja as datos_cierres
+from ios.data import formas_pago as datos_formas_pago
 
 FORMATO_FECHA_LEN = 10  # 'YYYY-MM-DD'
 
 
 def saldo_inicial_propuesto(conexion: sqlite3.Connection, forma_pago_id: int) -> Decimal:
-    """Arqueo del último cierre para esa forma de pago, o 0 si no hay cierres."""
+    """Arqueo del último cierre para esa forma de pago, o 0 si no hay cierres.
+    Solo el efectivo es plata física que queda de un día para otro: para
+    cualquier otra forma de pago (transferencia, cheque, etc.) cada día
+    arranca en 0, porque esa información es para el control diario y la
+    estadística del mes, no para arrastrar un saldo acumulado."""
+    forma_pago = datos_formas_pago.obtener_forma_pago(conexion, forma_pago_id)
+    if forma_pago is None or forma_pago["tipo"] != "efectivo":
+        return Decimal(0)
+
     detalle = datos_cierres.obtener_ultimo_detalle_de_forma(conexion, forma_pago_id)
     return detalle["arqueo"] if detalle is not None else Decimal(0)
 

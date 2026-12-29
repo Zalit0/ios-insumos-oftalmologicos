@@ -175,6 +175,32 @@ def test_saldo_inicial_propone_el_arqueo_del_cierre_anterior(conexion, formas_pa
     assert detalle["diferencia"] == Decimal("0")
 
 
+def test_saldo_inicial_de_transferencia_no_arrastra_el_arqueo_del_dia_anterior(
+    conexion, formas_pago, croma
+):
+    """Transferencia (y cualquier forma de pago que no sea efectivo) es
+    información para el control diario y la estadística del mes, no plata
+    física que queda de un día para otro: cada día tiene que arrancar en
+    0, nunca arrastrar el arqueo anterior (caso real: un arqueo mal
+    cargado en Transferencia el 18/12 quedó arrastrándose como saldo
+    inicial de todos los días siguientes)."""
+    transferencia = formas_pago["Transferencia"]
+
+    cierre_1 = abrir_caja(conexion, "2024-03-20")
+    asentar_cobranza(
+        conexion, croma, "2024-03-20", pagos=[Pago(transferencia, Decimal("50000"))], aplicaciones=[]
+    )
+    cerrar_caja(conexion, cierre_1, arqueos={transferencia: Decimal("50000")})
+
+    assert saldo_inicial_propuesto(conexion, transferencia) == Decimal("0")
+
+    cierre_2 = abrir_caja(conexion, "2024-03-21")
+    cerrar_caja(conexion, cierre_2, arqueos={transferencia: Decimal("0")})
+    detalle = datos_cierres.listar_detalle_de_cierre(conexion, cierre_2)[0]
+    assert detalle["saldo_inicial"] == Decimal("0")
+    assert detalle["diferencia"] == Decimal("0")
+
+
 def test_modificar_saldo_inicial_sin_nota_falla(conexion, formas_pago):
     efectivo = formas_pago["Efectivo"]
     with pytest.raises(ValueError):
